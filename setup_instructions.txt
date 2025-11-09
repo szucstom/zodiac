@@ -1,0 +1,110 @@
+═══════════════════════════════════════════════════════════
+    LIBRARY BOOK SEARCH APPLICATION - SETUP GUIDE
+═══════════════════════════════════════════════════════════
+
+QUICK START GUIDE
+═════════════════
+
+1. INSTALL TESSERACT OCR (REQUIRED FOR OCR FUNCTIONALITY)
+   --------------------------------------------------------
+   
+   Windows:
+   --------
+   a) Download from: https://github.com/UB-Mannheim/tesseract/wiki
+   b) Install to default location: C:\Program Files\Tesseract-OCR
+   c) The application will automatically find it
+   
+   If installed elsewhere, edit library.py and add at the top:
+   import pytesseract
+   pytesseract.pytesseract.tesseract_cmd = r'YOUR_PATH\tesseract.exe'
+   
+   Linux (Ubuntu/Debian):
+   ----------------------
+   sudo apt update
+   sudo apt install tesseract-ocr
+   sudo apt install libtesseract-dev
+   
+   macOS:
+   ------
+   brew install tesseract
+
+
+2. INSTALL PYTHON DEPENDENCIES
+   ----------------------------
+   
+   Open terminal/command prompt in the project folder and run:
+   
+   pip install -r requirements.txt
+   
+   Or individually:
+   pip install requests Pillow openpyxl beautifulsoup4 pytesseract opencv-python
+
+
+3. RUN THE APPLICATION
+   --------------------
+   
+   python library.py
+
+
+FEATURES
+════════
+
+✓ ISBN Search - Search by ISBN-10 or ISBN-13
+✓ Author Search - Find books by author name  
+✓ Title Search - Search by book title
+✓ OCR Recognition - Extract ISBN from book cover photos
+✓ Local Database - Save and search your book collection
+✓ Online Search - Query Google Books and OpenLibrary APIs
+✓ Modern UI - Dark/Light theme support
+
+
+HOW TO USE OCR FEATURE
+══════════════════════
+
+1. Click "📷 OCR Felismerés" button
+2. Select a photo of a book cover
+3. Wait for processing (a few seconds)
+4. If ISBN is found, automatic search starts
+5. If not, you'll see extracted text to copy manually
+
+TIPS FOR BEST OCR RESULTS:
+- Use well-lit, clear photos
+- Make sure ISBN barcode is visible
+- Take photo straight-on (not at angle)
+- Higher resolution images work better
+
+
+TROUBLESHOOTING
+═══════════════
+
+Problem: "tesseract is not recognized" error
+Solution: Install Tesseract OCR (see step 1 above)
+
+Problem: No search results
+Solution: Check internet connection, try different search terms
+
+Problem: OCR not finding ISBN
+Solution: Try a clearer photo, or manually type ISBN from the extracted text
+
+Problem: Can't save to database
+Solution: Close Excel if Könyvtár.xlsx is open, check file permissions
+
+
+KEYBOARD SHORTCUTS
+═══════════════════
+
+Enter - Search (when in search field)
+
+
+FILE LOCATIONS
+═══════════════
+
+library.py - Main application
+Könyvtár.xlsx - Your book database (auto-created)
+requirements.txt - Python dependencies
+
+
+NEED HELP?
+══════════
+
+Check README.md for detailed documentation.

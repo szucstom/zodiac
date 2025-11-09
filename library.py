@@ -1,7 +1,7 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 import requests
-from PIL import Image, ImageTk
+from PIL import Image, ImageTk, ImageEnhance
 from io import BytesIO
 import re
 from openpyxl import load_workbook, Workbook
@@ -12,6 +12,9 @@ from bs4 import BeautifulSoup
 import threading
 import time
 from urllib.parse import quote_plus
+import pytesseract
+import cv2
+import numpy as np
 
 class ModernButton(tk.Button):
     def __init__(self, master=None, **kwargs):
@@ -295,6 +298,11 @@ class Library:
         upload_button = ModernButton(button_frame, text="Feltöltés",
                                    command=self.upload_to_excel)
         upload_button.pack(side=tk.LEFT, padx=2)
+
+        # OCR button
+        ocr_button = ModernButton(self.left_frame, text="📷 OCR Felismerés",
+                                command=self.ocr_book_cover)
+        ocr_button.pack(pady=5)
 
         # Cover frame with border
         self.cover_frame = tk.Frame(self.left_frame, bg=self.colors['frame_bg'],
@@ -954,6 +962,198 @@ class Library:
         
         tk.Button(button_frame, text="Alkalmaz", command=apply_selection).pack(side='left', padx=5)
         tk.Button(button_frame, text="Mégse", command=select_window.destroy).pack(side='left', padx=5)
+
+    def ocr_book_cover(self):
+        """Open file dialog and process book cover image with OCR"""
+        # Check if Tesseract is available
+        try:
+            pytesseract.get_tesseract_version()
+        except pytesseract.TesseractNotFoundError:
+            messagebox.showerror(
+                "Tesseract hiányzik",
+                "A Tesseract OCR nincs telepítve!\n\n"
+                "Kérem telepítse a Tesseract OCR-t:\n"
+                "Windows: https://github.com/UB-Mannheim/tesseract/wiki\n"
+                "Linux: sudo apt install tesseract-ocr\n"
+                "macOS: brew install tesseract\n\n"
+                "Részletek: setup_instructions.txt"
+            )
+            return
+        
+        file_path = filedialog.askopenfilename(
+            title="Válasszon könyvborító képet",
+            filetypes=[
+                ("Képfájlok", "*.png *.jpg *.jpeg *.bmp *.tiff"),
+                ("Minden fájl", "*.*")
+            ]
+        )
+        
+        if not file_path:
+            return
+        
+        try:
+            # Show processing message
+            processing_window = tk.Toplevel(self.root)
+            processing_window.title("Feldolgozás")
+            processing_window.geometry("300x100")
+            processing_window.transient(self.root)
+            processing_label = tk.Label(processing_window, 
+                                       text="OCR feldolgozás folyamatban...\nKérem várjon!",
+                                       font=('Segoe UI', 10),
+                                       pady=20)
+            processing_label.pack()
+            processing_window.update()
+            
+            # Process image with OCR
+            extracted_text = self.process_image_ocr(file_path)
+            
+            processing_window.destroy()
+            
+            if not extracted_text:
+                messagebox.showwarning("Figyelmeztetés", 
+                                     "Nem sikerült szöveget felismerni a képen!")
+                return
+            
+            # Try to extract ISBN
+            isbn = self.extract_isbn(extracted_text)
+            
+            if isbn:
+                # Auto-search with ISBN
+                self.search_var.set(isbn)
+                messagebox.showinfo("OCR Eredmény", 
+                                  f"ISBN felismerve: {isbn}\nAutomatikus keresés indítása...")
+                self.search_book()
+            else:
+                # Show extracted text for manual processing
+                self.show_ocr_results(extracted_text)
+                
+        except Exception as e:
+            messagebox.showerror("Hiba", f"OCR feldolgozási hiba: {str(e)}")
+    
+    def process_image_ocr(self, image_path):
+        """Process image with OCR to extract text"""
+        try:
+            # Read image with OpenCV
+            img = cv2.imread(image_path)
+            
+            if img is None:
+                return None
+            
+            # Convert to grayscale
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            
+            # Apply preprocessing to improve OCR accuracy
+            # 1. Denoise
+            denoised = cv2.fastNlMeansDenoising(gray)
+            
+            # 2. Apply thresholding
+            _, thresh = cv2.threshold(denoised, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            
+            # 3. Dilation and Erosion to remove noise
+            kernel = np.ones((1, 1), np.uint8)
+            processed = cv2.dilate(thresh, kernel, iterations=1)
+            processed = cv2.erode(processed, kernel, iterations=1)
+            
+            # Perform OCR with multiple configurations
+            configs = [
+                '--psm 3',  # Fully automatic page segmentation
+                '--psm 6',  # Assume a single uniform block of text
+                '--psm 11', # Sparse text
+            ]
+            
+            all_text = []
+            for config in configs:
+                text = pytesseract.image_to_string(processed, config=config)
+                if text.strip():
+                    all_text.append(text)
+            
+            # Also try on original grayscale
+            text_original = pytesseract.image_to_string(gray)
+            if text_original.strip():
+                all_text.append(text_original)
+            
+            # Combine all extracted text
+            combined_text = '\n'.join(all_text)
+            
+            return combined_text if combined_text.strip() else None
+            
+        except Exception as e:
+            print(f"OCR processing error: {e}")
+            return None
+    
+    def extract_isbn(self, text):
+        """Extract ISBN number from text"""
+        if not text:
+            return None
+        
+        # Remove all whitespace and hyphens for easier matching
+        cleaned_text = re.sub(r'[\s\-]', '', text)
+        
+        # Look for ISBN-13 (13 digits)
+        isbn13_pattern = r'(?:ISBN)?[:\s]*(97[89]\d{10})'
+        isbn13_match = re.search(isbn13_pattern, cleaned_text, re.IGNORECASE)
+        if isbn13_match:
+            return isbn13_match.group(1)
+        
+        # Look for ISBN-10 (10 digits)
+        isbn10_pattern = r'(?:ISBN)?[:\s]*(\d{9}[\dXx])'
+        isbn10_match = re.search(isbn10_pattern, cleaned_text, re.IGNORECASE)
+        if isbn10_match:
+            return isbn10_match.group(1)
+        
+        # Try to find any sequence that looks like ISBN in the original text
+        # ISBN-13 with possible separators
+        isbn_with_sep = re.search(r'97[89][\s\-]?\d{1,5}[\s\-]?\d{1,7}[\s\-]?\d{1,6}[\s\-]?\d{1}', text, re.IGNORECASE)
+        if isbn_with_sep:
+            isbn = re.sub(r'[\s\-]', '', isbn_with_sep.group(0))
+            if len(isbn) == 13:
+                return isbn
+        
+        return None
+    
+    def show_ocr_results(self, text):
+        """Show OCR results in a dialog window"""
+        result_window = tk.Toplevel(self.root)
+        result_window.title("OCR Felismerési Eredmények")
+        result_window.geometry("600x400")
+        result_window.transient(self.root)
+        
+        # Add label
+        label = tk.Label(result_window, 
+                        text="Felismert szöveg (ISBN nem található automatikusan):",
+                        font=('Segoe UI', 10, 'bold'),
+                        pady=10)
+        label.pack()
+        
+        # Add text widget with scrollbar
+        text_frame = tk.Frame(result_window)
+        text_frame.pack(fill='both', expand=True, padx=10, pady=5)
+        
+        scrollbar = tk.Scrollbar(text_frame)
+        scrollbar.pack(side='right', fill='y')
+        
+        text_widget = tk.Text(text_frame, wrap='word', yscrollcommand=scrollbar.set,
+                            font=('Segoe UI', 9))
+        text_widget.insert('1.0', text)
+        text_widget.config(state='disabled')
+        text_widget.pack(side='left', fill='both', expand=True)
+        
+        scrollbar.config(command=text_widget.yview)
+        
+        # Add instruction label
+        instruction = tk.Label(result_window,
+                             text="Manuálisan másolhatja ki az ISBN-t vagy más információkat a kereséshez.",
+                             font=('Segoe UI', 9),
+                             pady=10,
+                             wraplength=550)
+        instruction.pack()
+        
+        # Add close button
+        close_button = tk.Button(result_window, text="Bezár",
+                               command=result_window.destroy,
+                               font=('Segoe UI', 9),
+                               padx=20, pady=5)
+        close_button.pack(pady=10)
 
 if __name__ == "__main__":
     root = tk.Tk()

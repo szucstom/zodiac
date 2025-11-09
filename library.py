@@ -1,7 +1,7 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 import requests
-from PIL import Image, ImageTk
+from PIL import Image, ImageTk, ImageEnhance, ImageFilter
 from io import BytesIO
 import re
 from openpyxl import load_workbook, Workbook
@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 import threading
 import time
 from urllib.parse import quote_plus
+import pytesseract
 
 class ModernButton(tk.Button):
     def __init__(self, master=None, **kwargs):
@@ -296,6 +297,10 @@ class Library:
                                    command=self.upload_to_excel)
         upload_button.pack(side=tk.LEFT, padx=2)
 
+        ocr_button = ModernButton(button_frame, text="Borító OCR",
+                                 command=self.perform_cover_ocr)
+        ocr_button.pack(side=tk.LEFT, padx=2)
+
         # Cover frame with border
         self.cover_frame = tk.Frame(self.left_frame, bg=self.colors['frame_bg'],
                                   highlightbackground=self.colors['border'],
@@ -337,9 +342,45 @@ class Library:
         search_frame = tk.Frame(self.right_frame, bg=self.colors['frame_bg'])
         search_frame.pack(fill='x', padx=5, pady=5)
 
+        # General search container
+        general_container = tk.Frame(search_frame, bg=self.colors['frame_bg'])
+        general_container.pack(fill='x')
+
+        general_label = tk.Label(general_container, text="Általános keresés:",
+                                font=('Segoe UI', 10, 'bold'),
+                                bg=self.colors['frame_bg'], fg=self.colors['text'])
+        general_label.pack(anchor='w')
+
+        general_controls = tk.Frame(general_container, bg=self.colors['frame_bg'])
+        general_controls.pack(fill='x', pady=(5, 0))
+
+        self.search_type_var = tk.StringVar(value="Cím")
+        self.search_type_combo = ttk.Combobox(general_controls,
+                                             textvariable=self.search_type_var,
+                                             values=("Szerző", "Cím", "ISBN"),
+                                             state="readonly",
+                                             width=12)
+        self.search_type_combo.pack(side='left', padx=(0, 5))
+        self.search_type_combo.set("Cím")
+
+        self.general_search_var = tk.StringVar()
+        self.general_search_entry = tk.Entry(general_controls,
+                                            textvariable=self.general_search_var,
+                                            font=('Segoe UI', 9),
+                                            relief=tk.FLAT,
+                                            bg=self.colors['entry_bg'],
+                                            fg=self.colors['entry_fg'],
+                                            insertbackground=self.colors['text'])
+        self.general_search_entry.pack(side='left', fill='x', expand=True, ipady=5)
+        self.general_search_entry.bind('<Return>', lambda event: self.perform_general_search())
+
+        general_search_button = ModernButton(general_controls, text="Keresés",
+                                            command=self.perform_general_search)
+        general_search_button.pack(side='left', padx=(5, 0))
+
         # Search fields container
         fields_container = tk.Frame(search_frame, bg=self.colors['frame_bg'])
-        fields_container.pack(fill='x')
+        fields_container.pack(fill='x', pady=(10, 0))
 
         # Author search container
         author_container = tk.Frame(fields_container, bg=self.colors['frame_bg'])
@@ -450,6 +491,9 @@ class Library:
         self.tree.pack(side='left', fill='both', expand=True)
         scrollbar.pack(side='right', fill='y')
 
+        # Bind selection event
+        self.tree.bind('<<TreeviewSelect>>', self.on_tree_selection)
+
         # Create context menu
         self.context_menu = tk.Menu(self.root, tearoff=0, bg='white', fg='black',
                                   activebackground='#2196F3', activeforeground='white')
@@ -477,29 +521,71 @@ class Library:
         finally:
             self.context_menu.grab_release()
 
-    def search_book(self):
-        isbn = self.search_var.get().strip()
-        if not self.validate_isbn(isbn):
-            messagebox.showerror("Hiba", "Kérjük, adjon meg érvényes ISBN számot")
+    def on_tree_selection(self, event):
+        """Update book details when a table row is selected."""
+        selected_items = self.tree.selection()
+        if not selected_items:
             return
+
+        item = selected_items[0]
+        values = self.tree.item(item)['values']
+        if not values or len(values) < 3:
+            return
+
+        book_info = {
+            'author': values[0],
+            'title': values[1],
+            'year': values[2]
+        }
+        self.display_book_info(book_info)
+
+    def search_book(self, isbn=None, add_to_table=True, show_messages=True):
+        isbn_value = (isbn or self.search_var.get()).strip()
+        if not isbn_value:
+            if show_messages:
+                messagebox.showwarning("Figyelmeztetés", "Kérjük, adjon meg egy ISBN számot!")
+            return None
+
+        if not self.validate_isbn(isbn_value):
+            if show_messages:
+                messagebox.showerror("Hiba", "Kérjük, adjon meg érvényes ISBN számot")
+            return None
 
         try:
             # Try Google Books API first
-            google_book = self.search_google_books(isbn)
+            google_book = self.search_google_books(isbn_value)
             # Try OpenLibrary API
-            openlibrary_book = self.search_openlibrary(isbn)
+            openlibrary_book = self.search_openlibrary(isbn_value)
 
             if google_book or openlibrary_book:
                 # Prefer Google Books data, fall back to OpenLibrary
                 book_data = google_book if google_book else openlibrary_book
                 self.display_book_info(book_data)
+
+                if add_to_table:
+                    self.clear_results()
+                    table_entry = {
+                        'author': book_data['author'],
+                        'title': book_data['title'],
+                        'year': book_data['year']
+                    }
+                    item = self.add_book_to_table(table_entry)
+                    if item:
+                        self.tree.selection_set(item)
+                        self.tree.focus(item)
+                        self.tree.see(item)
+                return book_data
             else:
-                messagebox.showinfo("Nem található", "Nem található könyv ezzel az ISBN számmal")
+                if show_messages:
+                    messagebox.showinfo("Nem található", "Nem található könyv ezzel az ISBN számmal")
                 self.clear_display()
 
         except Exception as e:
-            messagebox.showerror("Hiba", f"Hiba történt: {str(e)}")
+            if show_messages:
+                messagebox.showerror("Hiba", f"Hiba történt: {str(e)}")
             self.clear_display()
+
+        return None
 
     def search_google_books(self, isbn):
         url = f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn}"
@@ -534,20 +620,48 @@ class Library:
             }
         return None
 
-    def search_all(self):
+    def search_all(self, author=None, title=None):
         self.clear_results()
         
-        author = self.author_search_var.get().strip()
-        title = self.title_search_var.get().strip()
+        if author is None and title is None:
+            author_value = self.author_search_var.get().strip()
+            title_value = self.title_search_var.get().strip()
+        else:
+            author_value = author.strip() if author else ""
+            title_value = title.strip() if title else ""
+            self.author_search_var.set(author_value)
+            self.title_search_var.set(title_value)
 
-        if not author and not title:
+        if not author_value and not title_value:
             messagebox.showwarning("Figyelmeztetés", "Kérjük, adjon meg legalább egy keresési feltételt!")
-            return
+            return []
 
         if self.search_mode_var.get():
-            self.search_local(author, title)
+            results = self.search_local(author_value, title_value)
         else:
-            self.search_online(author, title)
+            results = self.search_online(author_value, title_value)
+
+        return results
+
+    def perform_general_search(self):
+        query = self.general_search_var.get().strip()
+        if not query:
+            messagebox.showwarning("Figyelmeztetés", "Kérjük, adjon meg keresési kifejezést!")
+            return
+
+        search_type = self.search_type_var.get()
+        if search_type == "ISBN":
+            self.search_var.set(query)
+            self.search_book(isbn=query, add_to_table=True, show_messages=True)
+            return
+
+        if search_type == "Szerző":
+            results = self.search_all(author=query, title="")
+        else:
+            results = self.search_all(author="", title=query)
+
+        if results:
+            self.select_first_result()
 
     def on_search_mode_change(self):
         self.clear_results()
@@ -556,10 +670,20 @@ class Library:
         for item in self.tree.get_children():
             self.tree.delete(item)
 
+    def select_first_result(self):
+        items = self.tree.get_children()
+        if not items:
+            return
+        first_item = items[0]
+        self.tree.selection_set(first_item)
+        self.tree.focus(first_item)
+        self.tree.see(first_item)
+        self.on_tree_selection(None)
+
     def search_local(self, author, title):
         if not os.path.exists(self.excel_file):
             messagebox.showwarning("Figyelmeztetés", "A helyi adatbázis még üres!")
-            return
+            return []
 
         try:
             wb = load_workbook(self.excel_file)
@@ -569,7 +693,7 @@ class Library:
             headers = [cell.value for cell in ws[1]]
             if headers != ["Szerző", "Cím", "Kiadás éve"]:
                 messagebox.showerror("Hiba", "Az Excel fájl formátuma nem megfelelő!")
-                return
+                return []
 
             # Normalize search terms
             author_variations = self.normalize_author_name(author)
@@ -577,6 +701,7 @@ class Library:
 
             # Search in rows
             found = False
+            results = []
             for row in ws.iter_rows(min_row=2):  # Skip header row
                 row_author = self.normalize_text(str(row[0].value or ""))
                 row_title = self.normalize_text(str(row[1].value or ""))
@@ -587,20 +712,29 @@ class Library:
                 title_match = not title or normalized_title in row_title
 
                 if author_match and title_match:
-                    self.tree.insert('', 'end', values=(row[0].value, row[1].value, row[2].value), tags=('normal',))
+                    book = {
+                        'author': row[0].value or 'Ismeretlen',
+                        'title': row[1].value or 'Ismeretlen',
+                        'year': row[2].value or 'Ismeretlen'
+                    }
+                    self.add_book_to_table(book)
                     found = True
+                    results.append(book)
 
             if not found:
                 messagebox.showinfo("Információ", "Nincs találat a helyi adatbázisban.")
 
+            return results
+
         except Exception as e:
             messagebox.showerror("Hiba", f"Hiba történt a helyi keresés során: {str(e)}")
+            return []
 
     def search_online(self, author, title):
         try:
             # First, load database entries for comparison
             database_entries = self.load_database_entries()
-            found_items = False
+            results = []
 
             # Get author name variations
             author_variations = self.normalize_author_name(author)
@@ -622,7 +756,12 @@ class Library:
                     for item in data['items']:
                         book = item['volumeInfo']
                         self.add_book_to_table(book, database_entries)
-                        found_items = True
+                        author_value, title_value, year_value = self.resolve_book_fields(book)
+                        results.append({
+                            'author': author_value,
+                            'title': title_value,
+                            'year': year_value
+                        })
 
             # Search in OpenLibrary
             if author or title:
@@ -638,19 +777,34 @@ class Library:
 
                 if 'docs' in ol_data:
                     for doc in ol_data['docs']:
+                        authors_list = doc.get('author_name')
+                        if isinstance(authors_list, list):
+                            authors = authors_list
+                        elif authors_list:
+                            authors = [authors_list]
+                        else:
+                            authors = ['Ismeretlen']
                         book = {
-                            'authors': [doc.get('author_name', ['Ismeretlen'])[0]] if doc.get('author_name') else ['Ismeretlen'],
+                            'authors': authors,
                             'title': doc.get('title', 'Ismeretlen'),
-                            'publishedDate': str(doc.get('first_publish_year', 'Ismeretlen'))
+                            'year': doc.get('first_publish_year', 'Ismeretlen')
                         }
                         self.add_book_to_table(book, database_entries)
-                        found_items = True
+                        author_value, title_value, year_value = self.resolve_book_fields(book)
+                        results.append({
+                            'author': author_value,
+                            'title': title_value,
+                            'year': year_value
+                        })
 
-            if not found_items:
+            if not results:
                 messagebox.showinfo("Információ", "Nincs találat az online keresésben.")
+
+            return results
 
         except Exception as e:
             messagebox.showerror("Hiba", f"Hiba történt az online keresésnél: {str(e)}")
+            return []
 
     def load_database_entries(self):
         """Load entries from the Excel database"""
@@ -677,7 +831,9 @@ class Library:
         if not database_entries:
             return False
 
-        book_author = ', '.join(book.get('authors', ['Ismeretlen']))
+        book_author = book.get('author')
+        if not book_author:
+            book_author = ', '.join(book.get('authors', ['Ismeretlen']))
         book_title = book.get('title', 'Ismeretlen')
         
         normalized_author = self.normalize_text(book_author)
@@ -700,22 +856,61 @@ class Library:
                 
         return False
 
+    def extract_year_value(self, value):
+        """Extract a four-digit year from the given value."""
+        if not value or value == 'Ismeretlen':
+            return 'Ismeretlen'
+
+        match = re.search(r'\d{4}', str(value))
+        if match:
+            return match.group(0)
+        return 'Ismeretlen'
+
+    def resolve_book_fields(self, book):
+        """Resolve author, title, and year fields from different data sources."""
+        if not book:
+            return 'Ismeretlen', 'Ismeretlen', 'Ismeretlen'
+
+        author = book.get('author')
+        if not author:
+            authors_list = book.get('authors')
+            if isinstance(authors_list, list):
+                author = ', '.join(authors_list) if authors_list else 'Ismeretlen'
+            elif authors_list:
+                author = str(authors_list)
+        author = author or 'Ismeretlen'
+
+        title = book.get('title') or 'Ismeretlen'
+
+        year_value = (book.get('year') or
+                      book.get('publishedDate') or
+                      book.get('publish_date') or
+                      book.get('first_publish_year'))
+        year = self.extract_year_value(year_value)
+
+        return author, title, year
+
     def add_book_to_table(self, book, database_entries=None):
-        authors = ', '.join(book.get('authors', ['Ismeretlen']))
-        title = book.get('title', 'Ismeretlen')
-        year = book.get('publishedDate', 'Ismeretlen')[:4]
+        author, title, year = self.resolve_book_fields(book)
         
         # Check if this exact combination already exists in the table
-        normalized_author = self.normalize_text(authors)
+        normalized_author = self.normalize_text(author)
         normalized_title = self.normalize_text(title)
         
         # Check for duplicates in the table
+        existing_item = None
         for item in self.tree.get_children():
             values = self.tree.item(item)['values']
+            if not values or len(values) < 3:
+                continue
             if (self.normalize_text(values[0]) == normalized_author and 
                 self.normalize_text(values[1]) == normalized_title and 
-                values[2] == year):
-                return  # Skip duplicate entries
+                str(values[2]) == year):
+                existing_item = item
+                break
+
+        if existing_item:
+            return existing_item
 
         # Determine if the book exists in database (for online search)
         in_database = False
@@ -723,12 +918,14 @@ class Library:
             in_database = self.is_book_in_database(book, database_entries)
             
         # Insert with appropriate tag
-        self.tree.insert('', 'end', values=(authors, title, year), 
-                        tags=('match' if in_database else 'normal'))
+        item_id = self.tree.insert('', 'end', values=(author, title, year), 
+                                  tags=('match' if in_database else 'normal',))
 
         # If there's a current book from ISBN search, check for matches
         if self.current_book_data:
             self.check_for_matches(self.current_book_data)
+
+        return item_id
 
     def check_for_matches(self, book_data):
         """Check if the book matches any entry in the table and highlight matches"""
@@ -854,6 +1051,103 @@ class Library:
     def clear_cover(self):
         self.cover_label.config(image="")
         self.cover_label.image = None
+
+    def perform_cover_ocr(self):
+        file_path = filedialog.askopenfilename(
+            title="Válasszon könyvborító képet",
+            filetypes=[
+                ("Képfájlok", "*.png *.jpg *.jpeg *.bmp *.tiff *.webp"),
+                ("Minden fájl", "*.*")
+            ]
+        )
+
+        if not file_path:
+            return
+
+        try:
+            with Image.open(file_path) as img:
+                image = img.convert('RGB')
+        except Exception as e:
+            messagebox.showerror("Hiba", f"Nem sikerült megnyitni a képfájlt: {str(e)}")
+            return
+
+        try:
+            raw_text = self.extract_text_from_image(image)
+        except pytesseract.TesseractNotFoundError:
+            messagebox.showerror(
+                "Hiba",
+                "A Tesseract OCR komponens nem található. "
+                "Telepítse a Tesseract alkalmazást (pl. sudo apt install tesseract-ocr), majd próbálja újra."
+            )
+            return
+        except Exception as e:
+            messagebox.showerror("Hiba", f"OCR hiba történt: {str(e)}")
+            return
+
+        lines = self.prepare_ocr_lines(raw_text)
+        if not lines:
+            messagebox.showinfo("Információ", "Nem sikerült szöveget felismerni a kiválasztott borítóról.")
+            return
+
+        isbn_candidate = self.extract_isbn_from_text(' '.join(lines))
+        if isbn_candidate:
+            self.search_type_combo.set("ISBN")
+            self.search_type_var.set("ISBN")
+            self.general_search_var.set(isbn_candidate)
+            self.search_var.set(isbn_candidate)
+        else:
+            meaningful_lines = [line for line in lines if len(line) > 3]
+            if not meaningful_lines:
+                messagebox.showinfo("Információ", "Nem találtam használható szöveget a borítón a kereséshez.")
+                return
+
+            # Válasszuk a leghosszabb sort címként
+            meaningful_lines.sort(key=len, reverse=True)
+            guessed_title = meaningful_lines[0]
+            self.search_type_combo.set("Cím")
+            self.search_type_var.set("Cím")
+            self.general_search_var.set(guessed_title)
+
+        self.perform_general_search()
+
+    def extract_text_from_image(self, image):
+        grayscale = image.convert('L')
+        filtered = grayscale.filter(ImageFilter.MedianFilter())
+        enhancer = ImageEnhance.Contrast(filtered)
+        enhanced = enhancer.enhance(2)
+        text = pytesseract.image_to_string(enhanced, config="--psm 6")
+        return text
+
+    def prepare_ocr_lines(self, raw_text):
+        if not raw_text:
+            return []
+
+        lines = []
+        for line in raw_text.splitlines():
+            cleaned = re.sub(r'\s+', ' ', line.strip())
+            if cleaned:
+                lines.append(cleaned)
+        return lines
+
+    def extract_isbn_from_text(self, text):
+        if not text:
+            return None
+
+        isbn_patterns = re.findall(r'(?:ISBN(?:-1[03])?:?\s*)?([0-9Xx][0-9Xx\-\s]{9,})', text)
+        for candidate in isbn_patterns:
+            cleaned = re.sub(r'[^0-9Xx]', '', candidate)
+            if len(cleaned) == 13 and cleaned.isdigit():
+                return cleaned
+            if len(cleaned) == 10 and re.match(r'\d{9}[\dXx]', cleaned):
+                return cleaned.upper()
+
+        digits_only = re.findall(r'97[89][0-9]{10}|\d{9}[\dXx]', re.sub(r'\s+', '', text))
+        for candidate in digits_only:
+            cleaned = candidate.upper()
+            if len(cleaned) == 13 or len(cleaned) == 10:
+                return cleaned
+
+        return None
 
     def validate_isbn(self, isbn):
         isbn = re.sub(r'[-\s]', '', isbn)
